@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>見返すもの</title>
+<meta name="claude:search" content="音の出るインタラクティブなウェブ作品。一粒の点に触れると、学習した小さな神経回路が細胞、魚、山椒魚、手、目へと育つ。触れると傷つき、自分で治り、やがて画面いっぱいの目がこちらを見る。水色の水盤に珊瑚色の生き物が浮かぶ。人工生命、ニューラルセルオートマトン、ジェネラティブアート。">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+/*FONT*/
+:root{color-scheme:light;--ink:#3c0a26;--water:#86cdc6}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--water);color:var(--ink);font:500 18px/1.8 Maru,"Hiragino Maru Gothic ProN","Yu Gothic",sans-serif;
+ -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block;cursor:crosshair}
+[hidden]{display:none!important}
+#t{position:fixed;left:0;right:0;top:11vh;text-align:center;pointer-events:none;transition:opacity .8s}
+h1{font-size:clamp(38px,8vw,76px);line-height:1.2;font-weight:500;margin:0}
+#say{position:fixed;left:16px;right:16px;bottom:max(6vh,28px);text-align:center;font-size:clamp(17px,2.3vw,22px);line-height:1.7;pointer-events:none;transition:opacity .6s;white-space:pre-line}
+.off{opacity:0}
+#say span{display:inline-block;padding:4px 22px;border-radius:28px;transition:background .5s}#say.on span{background:#86cdc6}
+#mute,#jump{background:#86cdc6aa}
+#no{position:fixed;left:0;right:0;top:24px;text-align:center;font-size:16px;pointer-events:none;font-variant-numeric:tabular-nums}
+#ui{position:fixed;left:0;right:0;bottom:0;padding:10px 12px 14px;display:flex;flex-wrap:wrap;gap:4px 6px;justify-content:center;align-items:center}
+button{font:inherit;font-size:15px;line-height:1;color:var(--ink);background:none;border:0;border-radius:22px;min-height:44px;padding:0 15px;cursor:pointer}
+button:hover{background:#ffffff55}button[aria-pressed=true]{background:var(--ink);color:#ffe8cd}
+button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+#ui label{flex:0 0 100%;display:flex;gap:12px;justify-content:center;align-items:center;font-size:15px}
+input{accent-color:var(--ink);width:min(300px,44vw);height:44px;margin:0}
+#lv{width:7.5em;font-variant-numeric:tabular-nums}
+#mute,#jump{position:fixed;top:8px}#mute{right:8px}#jump{left:8px}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="水面に浮かぶ細胞の集まり"></canvas>
+<div id="t"><h1>見返すもの</h1></div>
+<div id="no"></div>
+<div id="say" aria-live="polite"><span>まんなかの点に、触れてください。</span></div>
+<button id="jump">自由に触る</button><button id="mute">音を消す</button>
+<div id="ui" hidden></div>
+<script>
+{
+const NETS=/*NETS*/[];
+const $=i=>document.getElementById(i), G=48, CH=16, NF=['細胞','魚','山椒魚','手','目','とじた目'];
+const cv=$('c'), gl=cv.getContext('webgl2',{antialias:false,alpha:false,powerPreference:'high-performance'});
+const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const mix=(a,b,t)=>a+(b-a)*t, clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x)), ease=t=>t*t*(3-2*t);
+let W=1,H=1,D=1, TX=7,TY=5, GW,GH;
+if(innerHeight>innerWidth)[TX,TY]=[5,7]; if(Math.min(innerWidth,innerHeight)<600)[TX,TY]=TX>TY?[5,3]:[3,5]; /* 小さな画面では群れも小さく */ GW=TX*G;GH=TY*G; const MID=(TY>>1)*TX+(TX>>1);
+let ok=gl&&(gl.getExtension('EXT_color_buffer_float')||gl.getExtension('EXT_color_buffer_half_float'));
+
+/* ───── 細胞の規則 ───── 周囲八マスを見て、自分の16個の数を少し変える。形の情報はどこにもない */
+const HH=NETS[0]?atob(NETS[0].w).length/2/4/93:48;
+const VS=`#version 300 es
+void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*2.;gl_Position=vec4(p*2.-1.,0,1);}`;
+const HEAD=`#version 300 es
+precision highp float;precision highp int;precision highp sampler2D;
+uniform sampler2D s0,s1,s2,s3,net,gene;uniform float seed;uniform ivec2 size;
+`;
+const STEP=HEAD+`
+layout(location=0) out vec4 o0;layout(location=1) out vec4 o1;layout(location=2) out vec4 o2;layout(location=3) out vec4 o3;
+uint h(uint x){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;return x^(x>>16);}
+#define F(s,x,y) texelFetch(s,clamp(p+ivec2(x,y),ivec2(0),size-1),0)
+#define P(s,k) {vec4 c=F(s,0,0),l=F(s,-1,0),r=F(s,1,0),u=F(s,0,-1),d=F(s,0,1),A=F(s,-1,-1),B=F(s,1,-1),C=F(s,-1,1),E=F(s,1,1);\\
+ I[k]=c;I[k+4]=(B+E-A-C+2.*(r-l))/8.;I[k+8]=(C+E-A-B+2.*(d-u))/8.;I[k+12]=(A+B+C+E+2.*(l+r+u+d)-12.*c)/8.;}
+void main(){ivec2 p=ivec2(gl_FragCoord.xy);
+ o0=F(s0,0,0);o1=F(s1,0,0);o2=F(s2,0,0);o3=F(s3,0,0);
+ float m=0.;for(int y=-1;y<2;y++)for(int x=-1;x<2;x++)m=max(m,F(s0,x,y).a);
+ if(m<=.1){o0=o1=o2=o3=vec4(0);return;}
+ if((h(uint(p.x)+h(uint(p.y)+h(uint(seed))))&1u)==0u)return;
+ vec4 I[18];P(s0,0)P(s1,1)P(s2,2)P(s3,3)
+ ivec2 t=p/${G};I[16]=texelFetch(gene,ivec2(t.x*2,t.y),0);I[17]=texelFetch(gene,ivec2(t.x*2+1,t.y),0);
+ // 並び: [ch0:id,gx,gy,lap][ch1:…] で学習しているので、入力ごとに列を引く
+ vec4 a=vec4(0),b=vec4(0),c=vec4(0),d=vec4(0);
+ for(int j=0;j<${HH};j++){vec4 v=texelFetch(net,ivec2(72,j),0);
+  for(int q=0;q<4;q++)for(int f=0;f<4;f++){vec4 z=I[q+f*4];int k=q*16+f;
+   v+=texelFetch(net,ivec2(k,j),0)*z.x+texelFetch(net,ivec2(k+4,j),0)*z.y+texelFetch(net,ivec2(k+8,j),0)*z.z+texelFetch(net,ivec2(k+12,j),0)*z.w;}
+  for(int q=0;q<2;q++){vec4 z=I[16+q];int k=64+q*4;
+   v+=texelFetch(net,ivec2(k,j),0)*z.x+texelFetch(net,ivec2(k+1,j),0)*z.y+texelFetch(net,ivec2(k+2,j),0)*z.z+texelFetch(net,ivec2(k+3,j),0)*z.w;}
+  v=max(v,0.);
+  for(int q=0;q<4;q++){int k=76+q*4;a+=texelFetch(net,ivec2(k,j),0)*v[q];b+=texelFetch(net,ivec2(k+1,j),0)*v[q];c+=texelFetch(net,ivec2(k+2,j),0)*v[q];d+=texelFetch(net,ivec2(k+3,j),0)*v[q];}}
+ o0+=a+texelFetch(net,ivec2(92,0),0);o1+=b+texelFetch(net,ivec2(92,1),0);o2+=c+texelFetch(net,ivec2(92,2),0);o3+=d+texelFetch(net,ivec2(92,3),0);
+}`;
+/* 生死の判定と、指による傷、種まき */
+const LIFE=HEAD+`
+uniform sampler2D old;uniform vec4 cut;uniform float cr;uniform vec4 sow;uniform float judge;
+layout(location=0) out vec4 o0;layout(location=1) out vec4 o1;layout(location=2) out vec4 o2;layout(location=3) out vec4 o3;
+void main(){ivec2 p=ivec2(gl_FragCoord.xy);float m=0.,n=0.;
+ for(int y=-1;y<2;y++)for(int x=-1;x<2;x++){ivec2 q=clamp(p+ivec2(x,y),ivec2(0),size-1);m=max(m,texelFetch(s0,q,0).a);n=max(n,texelFetch(old,q,0).a);}
+ float k=judge<.5||(m>.1&&n>.1)?1.:0.;
+ vec2 c=vec2(p)+.5,e=cut.zw-cut.xy;float t=clamp(dot(c-cut.xy,e)/max(dot(e,e),1e-6),0.,1.);
+ if(cr>0.&&distance(c,cut.xy+e*t)<cr)k=0.;
+ if(sow.z>0.&&all(equal(p/${G},ivec2(sow.xy))))k=0.;
+ if(any(equal(p,ivec2(0)))||any(equal(p,size-1)))k=0.; // 世界の外には何もない
+ o0=clamp(texelFetch(s0,p,0)*k,-9.,9.);o1=clamp(texelFetch(s1,p,0)*k,-9.,9.);o2=clamp(texelFetch(s2,p,0)*k,-9.,9.);o3=clamp(texelFetch(s3,p,0)*k,-9.,9.);
+ if(sow.z>0.&&p==ivec2(sow.xy)*${G}+${G/2}){o0=vec4(0,0,0,1);o1=o2=o3=vec4(1);}
+}`;
+/* 見た目。色と厚みは細胞の数値から、光は上から */
+const VIEW=HEAD+`
+uniform vec2 res,ctr;uniform float px,time,glow;out vec4 o;
+vec4 bs(sampler2D s,vec2 x){x-=.5;vec2 f=fract(x);x-=f;vec2 w0=(1.-f)*(1.-f)*(1.-f)/6.,w1=(4.-6.*f*f+3.*f*f*f)/6.,w3=f*f*f/6.,w2=1.-w0-w1-w3,g=w0+w1,h=w2+w3,z=vec2(size);
+ vec2 a=(x-.5+w1/g)/z,b=(x+1.5+w3/h)/z;return (texture(s,a)*g.x+texture(s,vec2(b.x,a.y))*h.x)*g.y+(texture(s,vec2(a.x,b.y))*g.x+texture(s,b)*h.x)*h.y;}
+float ht(vec2 p){vec2 z=vec2(size);float e=smoothstep(.1,.95,bs(s0,p).a);return e*.75+1.5*clamp(textureLod(s0,p/z,3.).a,0.,1.)+.9*clamp(textureLod(s0,p/z,2.).a,0.,1.)+.07*tanh(bs(s1,p).x)*e;}
+float wave(vec2 p){float v=0.;for(int i=0;i<4;i++){float a=float(i)*1.7+.4;v+=sin(dot(p,vec2(cos(a),sin(a)))*(.19+.06*float(i))+time*(.35+.1*float(i))+2.*sin(p.y*.05+float(i)+time*.13));}return v*.25;}
+void main(){vec2 f=vec2(gl_FragCoord.x,res.y-gl_FragCoord.y);vec2 p=(f-res*.5)/px+ctr,z=vec2(size);
+ vec2 v=(f-res*.5)/res.y;float w=wave(p),ca=pow(1.-abs(w),7.);
+ vec3 bg=mix(vec3(.60,.86,.82),vec3(.36,.68,.68),smoothstep(-.15,1.,length(v-vec2(-.25,-.4))));bg+=ca*.055;
+ float sh=clamp(textureLod(s0,(p-vec2(1.6,3.2))/z,2.2).a,0.,1.);sh=max(sh,clamp(textureLod(s0,(p-vec2(1.6,3.2))/z,1.).a,0.,1.)*.6);
+ bg=mix(bg,vec3(.07,.33,.38),.5*sh);
+ vec3 c=bg;if(textureLod(s0,p/z,2.).a>.002){
+ vec4 s=bs(s0,p);float a=smoothstep(.34,.34+max(.22,1.2/px),s.a);
+ vec4 lo=(bs(s0,p+vec2(1.2,0))+bs(s0,p-vec2(1.2,0))+bs(s0,p+vec2(0,1.2))+bs(s0,p-vec2(0,1.2)))*.25,q=s+(s-lo)*1.5;c=clamp(q.rgb/max(q.a,.3),0.,1.15);
+ float d=.6;vec2 g=vec2(ht(p+vec2(d,0))-ht(p-vec2(d,0)),ht(p+vec2(0,d))-ht(p-vec2(0,d)))/(2.*d);
+ vec3 n=normalize(vec3(-g*2.1,1.)),L=normalize(vec3(-.45,-.75,.75));
+ float di=dot(n,L),sp=pow(max(dot(reflect(-L,n),vec3(0,0,1)),0.),38.),rim=pow(1.-n.z,2.);
+ c*=.62+.52*max(di,0.);c+=vec3(1.,.97,.9)*sp*.5+vec3(.45,.8,.78)*rim*.28*max(0.,-g.y*.4+.5);
+ c=mix(bg,c,a);}
+ float r=length(p-(vec2(size/${G}/2)*${G}.+${G/2}.+.5));c+=glow*vec3(1.,.93,.82)*(exp(-r*r*.55)+.35*exp(-abs(r-3.-1.2*sin(time*1.6))*2.2));
+ o=vec4(pow(clamp(c,0.,1.),vec3(1.02)),1);}`;
+let pS,pL,pV,st,cur=0,spare,nets=[],geneT,tick=1; const gene=new Float32Array(TX*TY*8), goal=new Float32Array(TX*TY*8);
+function prog(fs){const p=gl.createProgram();for(const [t,s] of [[gl.VERTEX_SHADER,VS],[gl.FRAGMENT_SHADER,fs]]){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(o));gl.attachShader(p,o)}
+ gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));const u={};for(let i=0,n=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i<n;i++){const k=gl.getActiveUniform(p,i).name;u[k]=gl.getUniformLocation(p,k)}
+ gl.useProgram(p);['s0','s1','s2','s3','net','gene','old'].forEach((k,i)=>u[k]&&gl.uniform1i(u[k],i));u.size&&gl.uniform2i(u.size,GW,GH);return{p,u}}
+function tex(w,h,int,fmt,type,data,lin){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texStorage2D(gl.TEXTURE_2D,lin==2?Math.floor(Math.log2(Math.max(w,h)))+1:1,int,w,h);if(data)gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,w,h,fmt,type,data);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,lin==2?gl.LINEAR_MIPMAP_LINEAR:lin?gl.LINEAR:gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,lin?gl.LINEAR:gl.NEAREST);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t}
+function init(){
+ gl.activeTexture(gl.TEXTURE0);
+ st=[0,1].map(()=>{const t=[0,1,2,3].map(i=>tex(GW,GH,gl.RGBA16F,gl.RGBA,gl.HALF_FLOAT,null,i?1:2)),f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);
+  t.forEach((x,i)=>gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+i,gl.TEXTURE_2D,x,0));gl.drawBuffers([0,1,2,3].map(i=>gl.COLOR_ATTACHMENT0+i));
+  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('framebuffer');gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);return{t,f}});
+ for(const n of NETS){const b=Uint8Array.from(atob(n.w),c=>c.charCodeAt(0));nets.push(tex(93,HH,gl.RGBA16F,gl.RGBA,gl.HALF_FLOAT,new Uint16Array(b.buffer)))}
+ geneT=tex(TX*2,TY,gl.RGBA32F,gl.RGBA,gl.FLOAT,gene); spare=tex(GW,GH,gl.RGBA16F,gl.RGBA,gl.HALF_FLOAT,null,0); pS=prog(STEP);pL=prog(LIFE);pV=prog(VIEW);
+}
+const bind=(i,t)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t)};
+const LAST=NETS.length-1, BORN=NETS.length-2; // 体は8000回目、目は12000回目の規則がいちばん安定する
+let netI=0, wide=false; // 一匹だけのあいだは、その区画だけを計算する
+function pass(p,set){const a=st[cur],b=st[1-cur];gl.useProgram(p.p);for(let i=0;i<4;i++)bind(i,a.t[i]);set();gl.bindFramebuffer(gl.FRAMEBUFFER,b.f);gl.viewport(0,0,GW,GH);if(!wide){gl.enable(gl.SCISSOR_TEST);gl.scissor((TX>>1)*G,(TY>>1)*G,G,G)}gl.drawArrays(gl.TRIANGLES,0,3);gl.disable(gl.SCISSOR_TEST);cur=1-cur}
+// 傷と種（規則は進めない）
+function touch(cut,cr,sow){pass(pL,()=>{gl.uniform1f(pL.u.judge,0);bind(6,st[cur].t[0]);gl.uniform4f(pL.u.cut,...cut);gl.uniform1f(pL.u.cr,cr);gl.uniform4f(pL.u.sow,...sow,0)})}
+function step(){
+ bind(4,nets[netI]);bind(5,geneT);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,TX*2,TY,gl.RGBA,gl.FLOAT,gene);
+ // old はひとつ前の濃さ。二枚の間で上書きしないよう、別に写しておく
+ gl.bindFramebuffer(gl.READ_FRAMEBUFFER,st[cur].f);gl.readBuffer(gl.COLOR_ATTACHMENT0);bind(6,spare);if(wide)gl.copyTexSubImage2D(gl.TEXTURE_2D,0,0,0,0,0,GW,GH);else{const x=(TX>>1)*G,y=(TY>>1)*G;gl.copyTexSubImage2D(gl.TEXTURE_2D,0,x,y,x,y,G,G)}
+ pass(pS,()=>gl.uniform1f(pS.u.seed,tick=(tick+1)%1e6+1));
+ pass(pL,()=>{bind(6,spare);gl.uniform1f(pL.u.judge,1);gl.uniform4f(pL.u.cut,0,0,0,0);gl.uniform1f(pL.u.cr,0);gl.uniform4f(pL.u.sow,0,0,0,0)});
+}
+const cam={x:0,y:0,z:1}; let glow=1, T0=0;
+const zoomOne=()=>mode==='free'?Math.min(W,H-uiH())/G*.96:Math.min(W,H*.96)/G*.92, uiH=()=>$('ui').offsetHeight||110, zoomAll=()=>Math.max(W/GW,H/GH);
+function view(){
+ const a=st[cur];gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,cv.width,cv.height);gl.useProgram(pV.p);for(let i=0;i<4;i++)bind(i,a.t[i]);
+ gl.activeTexture(gl.TEXTURE0);gl.generateMipmap(gl.TEXTURE_2D);
+ gl.uniform2f(pV.u.res,cv.width,cv.height);gl.uniform2f(pV.u.ctr,cam.x,cam.y);gl.uniform1f(pV.u.px,cam.z*D);gl.uniform1f(pV.u.time,calm?0:T0);gl.uniform1f(pV.u.glow,glow);gl.drawArrays(gl.TRIANGLES,0,3);
+}
+const probe=new Float32Array(G*G*4); let mass=0; // まんなかの一匹の、生きている細胞の数
+function count(){gl.bindFramebuffer(gl.READ_FRAMEBUFFER,st[cur].f);gl.readBuffer(gl.COLOR_ATTACHMENT0);gl.readPixels((TX>>1)*G,(TY>>1)*G,G,G,gl.RGBA,gl.FLOAT,probe);let m=0;for(let i=3;i<probe.length;i+=4)m+=probe[i]>.1;mass=m}
+
+/* ───── 音 ───── 和音の明るさは、生きている細胞の数に従う */
+let ac,out,flt,osc=[],muted=false; const CHD=[[110,164.8,220,246.9],[98,146.8,220,293.7],[87.3,130.8,196,261.6],[110,164.8,261.6,329.6],[73.4,146.8,220,370],[73.4,110,146.8,220]];
+function audio(){if(ac){ac.resume();return}try{ac=new(window.AudioContext||webkitAudioContext)();out=ac.createGain();out.gain.value=muted?0:.7;out.connect(ac.destination);flt=ac.createBiquadFilter();flt.type='lowpass';flt.frequency.value=200;flt.Q.value=.6;flt.connect(out);
+ osc=CHD[0].map((f,i)=>{const o=ac.createOscillator(),g=ac.createGain(),l=ac.createOscillator(),lg=ac.createGain();o.type=i?'triangle':'sine';o.frequency.value=f;o.detune.value=i*3-4;g.gain.value=.055;l.frequency.value=.07+.031*i;lg.gain.value=.03;l.connect(lg).connect(g.gain);o.connect(g).connect(flt);o.start();l.start();return o})}catch{ac=null}}
+function chord(f){ac&&osc.forEach((o,i)=>o.frequency.setTargetAtTime(CHD[f%6][i],ac.currentTime,.7))}
+function ping(f,g=.1,d=1.2,to){if(!ac)return;const o=ac.createOscillator(),e=ac.createGain(),t=ac.currentTime;o.frequency.setValueAtTime(f,t);to&&o.frequency.exponentialRampToValueAtTime(to,t+d*.6);e.gain.setValueAtTime(0,t);e.gain.linearRampToValueAtTime(g,t+.015);e.gain.exponentialRampToValueAtTime(1e-4,t+d);o.connect(e).connect(out);o.start();o.stop(t+d)}
+
+/* ───── 姿 ───── */
+const form=new Int8Array(TX*TY).fill(0); const wild=[]; let look=[.5,.4], looked=0, blink=0, gaze=false;
+function setForm(i,f){form[i]=f;wild[i]=null} const all=f=>{for(let i=0;i<TX*TY;i++)setForm(i,f)};
+function genes(){
+ const s=1/cam.z;
+ for(let i=0;i<TX*TY;i++){const o=i*8,tx=i%TX,ty=i/TX|0,w=wild[i];
+  for(let k=0;k<8;k++)gene[o+k]=w?w[k]:0; if(w)continue;
+  const f=form[i]===4&&blink>0?5:form[i]; gene[o+f]=1;
+  if(f===4){const wx=cam.x+(look[0]-.5)*W*s,wy=cam.y+(look[1]-.5)*H*s;let dx=wx-(tx*G+24),dy=wy-(ty*G+24);const l=Math.hypot(dx,dy)||1,m=gaze?Math.min(1,l/15):0;gene[o+6]=dx/l*m;gene[o+7]=dy/l*m}
+ }
+}
+// 教えていない遺伝子: 六つの姿の混合と、範囲の外
+function mutate(i){const a=Array(8).fill(0),r=Math.random;for(let k=0;k<3;k++)a[r()*6|0]+=r()*1.5-.35;a[6]=r()*3-1.5;a[7]=r()*3-1.5;if(Math.max(...a.slice(0,6))<.4)a[r()*6|0]+=.9;wild[i]=a}
+const sow=i=>touch([0,0,0,0],0,[i%TX,i/TX|0,1]);
+const wipe=()=>touch([-1e3,0,1e4,0],1e4,[0,0,0]);
+const narrow=()=>{wide=true;wipe();wipe();wide=false};
+
+/* ───── 進行 ───── */
+let gen=0, mode='title', jobs=[], hurt=0, sps=38, run=false, acc=0, last=0, slow=0;
+const wait=s=>new Promise(r=>jobs.push({t:s,r})), until=(f,s)=>new Promise(r=>jobs.push({t:s,f,r}));
+const anim=(s,fn)=>new Promise(r=>jobs.push({t:s,s,fn,r}));
+const say=(s='')=>{const e=$('say');e.classList.toggle('off',!s);if(s)e.firstChild.textContent=s;e.classList.toggle('on',wide)}, no=s=>$('no').textContent=s||'';
+const MX=()=>(TX>>1)*G+24.5, MY=()=>(TY>>1)*G+24.5;
+async function story(){
+ const id=++gen, live=()=>{if(id!==gen)throw 0}, w=async s=>{await wait(s);live()};
+ try{
+ mode='story';all(0);netI=0;run=true;gaze=false;$('t').classList.add('off');say();ping(330,.12,2);await anim(1.2,k=>glow=1-k);live();
+ if(!window.__late){ // __late は検証用に後半から始めるための印
+ say('形の描き方は、教えていません。');await w(3.6);say('となりの細胞を見て、自分を少し変える。\nできるのは、それだけです。');await w(4.6);
+ say('手本に近づくまで、くり返し学びました。');await w(3);say();
+ // 本物の途中経過。間隔は短くなっていく
+ for(let i=0;i<=BORN;i++){netI=i;wipe();sow(MID);no(`学習 ${NETS[i].it.toLocaleString()}回`);ping(196*2**(i*2/12),.09,1.4);await w(i===BORN?1:Math.max(2.2,4.2-i*.28))}
+ await until(()=>mass>520,7);live();await w(2);no();say('生まれました。');await w(3);
+ hurt=0;say('なぞって、傷をつけてみてください。');await until(()=>hurt>40,14);live();
+ if(hurt<=40){const x=MX(),y=MY();touch([x-14,y-10,x+13,y+9],3.4,[0,0,0]);ping(220,.12,1,110)}
+ say();await w(3.2);say('治す手順も、書いていません。');await w(3.8);say();
+ for(const [f,s,t] of [[1,7,'ひれ。'],[2,5.4,'あし。'],[3,4.6,'ゆび。']]){setForm(MID,f);chord(f);say();await w(1.6);say(t);await w(s-1.6)}
+ }else{netI=BORN;wipe();sow(MID)}
+ if(window.__late!==2){say();setForm(MID,5);netI=LAST;chord(5);await w(1);no(`学習 ${NETS[LAST].it.toLocaleString()}回`);await w(4);no();
+ setForm(MID,4);chord(4);ping(587,.06,3);await w(2.4);gaze=true;await w(3.4);say('見ています。');looked=0;await w(4.6);say();blinkNow();await w(2);}else{setForm(MID,4);netI=LAST;gaze=true;await w(2)}
+ // 倍々に増える
+ const order=[...Array(TX*TY).keys()].filter(i=>i!==MID).sort((a,b)=>{const d=i=>Math.hypot(i%TX-(TX>>1),(i/TX|0)-(TY>>1));return d(a)-d(b)||a-b});
+ for(const i of order)setForm(i,4); wide=true;
+ const z0=cam.z,L=anim(calm?.1:9,k=>{const e=ease(k);cam.z=z0*(zoomAll()/z0)**e});let n=1,k=0,g=2.6;
+ while(k<order.length){for(let j=0;j<n&&k<order.length;j++)sow(order[k++]);ping(147*2**(k/12%3),.09,1);n*=2;await w(g);g*=.62}
+ await L;live();await w(5);say('ひとつ残らず、見ています。');await w(5);say();
+ blink=1e9;await w(3.4);say('ここから先の形は、教えていません。');await w(3);blink=0;gaze=false;say();
+ for(let i=0,g=2.6;i<16;i++){for(let j=0;j<TX*TY;j++)if(i<2||Math.random()<.5)mutate(j);chord(i%6);ping(98*2**(i*3/12),.05,1.6);await w(Math.max(.45,g));g*=.84}
+ await w(5);say('私にも、名前がわかりません。');await w(4.5);say();
+ // 静かに一匹へ戻る
+ for(const i of order.slice().reverse()){touch([i%TX*G+24,(i/TX|0)*G+24,i%TX*G+24,(i/TX|0)*G+24],35,[0,0,0]);await w(.05)}
+ setForm(MID,5);chord(5);narrow();sow(MID);const z1=cam.z;await anim(calm?.1:4.5,k=>cam.z=z1*(zoomOne()/z1)**ease(k));live();await w(1.5);
+ setForm(MID,4);chord(4);await w(1.4);gaze=true;await w(3);say('まだ、ここにいます。');await w(4);say();free();
+ }catch(e){if(e)throw e}
+}
+function fit(){cam.x=MX();cam.z=zoomOne();cam.y=MY()+(mode==='free'?uiH()/2/cam.z:0)}
+function blinkNow(){if(blink<=0)blink=.95}
+function free(){
+ mode='free';gen++;jobs=[];run=true;gaze=true;blink=0;glow=0;$('t').classList.add('off');say();no();$('jump').hidden=true;$('ui').hidden=false;fit();label();
+}
+function label(){document.querySelectorAll('[data-f]').forEach(b=>b.setAttribute('aria-pressed',String(!wild[MID]&&+b.dataset.f===form[MID]||b.dataset.f==='x'&&!!wild[MID])));$('lv').textContent=`学習 ${NETS[netI].it.toLocaleString()}回`}
+$('ui').innerHTML=`<label for="lr"><span id="lv"></span><input id="lr" type="range" min="0" max="${NETS.length-1}" value="${NETS.length-1}"></label>`+[0,1,2,3,4].map(f=>`<button data-f="${f}">${NF[f]}</button>`).join('')+'<button data-f="x">教えていない形</button><button id="re">点に戻す</button><button id="ag">はじめから</button>';
+$('ui').onclick=e=>{const b=e.target.closest('[data-f]');if(!b)return;b.dataset.f==='x'?mutate(MID):setForm(MID,+b.dataset.f);netI=+b.dataset.f<4?BORN:LAST;$('lr').value=netI;chord(b.dataset.f==='x'?2:+b.dataset.f);if(mass<5)sow(MID);label()};
+$('lr').oninput=e=>{netI=+e.target.value;wipe();sow(MID);label()};
+$('re').onclick=()=>{wipe();sow(MID);ping(330,.1,1.5)};
+$('ag').onclick=()=>title();
+$('jump').onclick=()=>{audio();gen++;jobs=[];netI=nets.length-1;all(4);narrow();sow(MID);free();$('lr').value=netI};
+$('mute').onclick=()=>{muted=!muted;if(out)out.gain.value=muted?0:.7;$('mute').textContent=muted?'音を出す':'音を消す'};
+function title(){gen++;jobs=[];narrow();mode='title';run=false;glow=1;gaze=false;blink=0;all(0);wipe();sow(MID);fit();$('t').classList.remove('off');$('ui').hidden=true;$('jump').hidden=false;no();$('lr').value=nets.length-1;say('まんなかの点に、触れてください。')}
+
+/* ───── 指 ───── */
+const at=e=>[cam.x+(e.clientX-W/2)/cam.z,cam.y+(e.clientY-H/2)/cam.z]; let down=null;
+function wound(a,b){touch([...a,...b],cam.z>zoomAll()*1.6?2.6:4,[0,0,0]);hurt+=4+Math.hypot(b[0]-a[0],b[1]-a[1])*3;if(form[MID]===4&&!wild[MID])blinkNow()}
+cv.addEventListener('pointerdown',e=>{if(e.button)return;look=[e.clientX/W,e.clientY/H];audio();if(mode==='title'){story();return}try{cv.setPointerCapture(e.pointerId)}catch{}down={id:e.pointerId,p:at(e)};wound(down.p,down.p);ping(247,.08,.9,123)});
+cv.addEventListener('pointermove',e=>{look=[e.clientX/W,e.clientY/H];if(down&&e.pointerId===down.id){const p=at(e);wound(down.p,p);down.p=p}});
+for(const k of['pointerup','pointercancel'])cv.addEventListener(k,e=>{if(down&&e.pointerId===down.id)down=null});
+addEventListener('keydown',e=>{if(mode==='title'&&(e.key===' '||e.key==='Enter')&&e.target.tagName!=='BUTTON'){e.preventDefault();audio();story()}});
+let qual=1;function resize(){const one=mode!=='story'||Math.abs(cam.z-zoomOne())<.01;W=innerWidth;H=innerHeight;D=Math.min(devicePixelRatio||1,1.5);D*=qual;cv.width=W*D;cv.height=H*D;if(one)fit()}
+addEventListener('resize',resize);document.addEventListener('visibilitychange',()=>ac&&(document.hidden?ac.suspend():ac.resume()));
+
+window.__speed=1; let fr=0, nb=4, ema=16, hold=0;
+function frame(now){
+ const dt=Math.min(.1,(now-last)/1000)*window.__speed;ema=mix(ema,Math.min(200,now-last),.05);last=now;T0+=dt;fr++;
+ if(++hold>90&&ema>27&&(qual>.45||sps>16)){if(qual>.45)qual*=.8;else sps*=.75;hold=0;ema=16;resize()} // 重い端末では解像度を下げる
+ for(const j of jobs.slice()){j.t-=dt;j.fn&&j.fn(clamp(1-j.t/j.s));if(j.t<=0||j.f&&j.f()){const i=jobs.indexOf(j);if(i>=0){jobs.splice(i,1);j.r()}}}
+ if(blink>0)blink-=dt; if(mode==='free'&&form[MID]===4&&!calm){nb-=dt;if(nb<0){blinkNow();nb=3+Math.random()*6}}
+ genes();
+ if(run){acc=Math.min(acc+dt*sps,3);while(acc>=1){step();acc--}}
+ if(fr%12===0){count();if(ac)flt.frequency.setTargetAtTime(160+Math.min(mass,1500)*1.1,ac.currentTime,.25)}
+ view();window.__s={mode,mass,z:cam.z,net:NETS[netI].it,form:form[MID],say:$('say').className?'':$('say').textContent};
+ requestAnimationFrame(frame);
+}
+let fail='';try{if(!ok)throw Error('no float targets');init()}catch(e){fail=String(e);console.error(fail)}
+if(fail){$('say').firstChild.textContent='この作品の表示には、WebGL2 と浮動小数点の描画に対応したブラウザが必要です。';$('jump').hidden=true}
+else{resize();title();requestAnimationFrame(t=>{last=t;frame(t)})}
+}
+</script>
+</body>
+</html>
